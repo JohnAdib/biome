@@ -17,6 +17,7 @@ use biome_deserialize::Merge;
 use biome_diagnostics::{Category, category};
 use biome_fs::FileSystem;
 use biome_module_graph::type_inference::profiling::TypeInferenceProfilerGuard;
+use biome_service::configuration::ProjectScanComputer;
 use biome_service::workspace::{FixFileMode, ScanKind};
 use biome_service::{Workspace, WorkspaceError};
 use camino::Utf8PathBuf;
@@ -79,6 +80,12 @@ struct CheckExecution {
 }
 
 impl Execution for CheckExecution {
+    fn scan_kind_computer(&self, computer: ProjectScanComputer) -> ScanKind {
+        computer
+            .with_rule_selectors(self.skip.as_ref(), self.only.as_ref())
+            .compute()
+    }
+
     fn is_vcs_targeted(&self) -> bool {
         self.vcs_targeted.changed || self.vcs_targeted.staged
     }
@@ -327,5 +334,31 @@ impl TraversalCommand for CheckCommandPayload {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use biome_configuration::analyzer::RuleSelector;
+
+    #[test]
+    fn only_import_cycles_requires_a_project_scan() {
+        let execution = CheckExecution {
+            fix_file_mode: None,
+            stdin_file_path: None,
+            profile_rules: false,
+            type_inference_profile: None,
+            vcs_targeted: VcsTargeted::default(),
+            enforce_assist: false,
+            skip_parse_errors: false,
+            only: vec![RuleSelector::Rule("suspicious", "noImportCycles").into()],
+            skip: vec![],
+        };
+        let configuration = Configuration::default();
+        assert_eq!(
+            execution.scan_kind_computer(ProjectScanComputer::new(&configuration)),
+            ScanKind::Project
+        );
     }
 }
