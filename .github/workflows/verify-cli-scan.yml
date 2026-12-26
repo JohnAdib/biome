@@ -1,0 +1,73 @@
+name: Check noImportCycles traversal
+on:
+  push:
+    branches: [verify/no-import-cycles-21aa8d]
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_BUILD_JOBS: '3'
+  INSTA_UPDATE: 'no'
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [cli, lint]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check rule and analyzer
+        if: matrix.task == 'cli'
+        run: |
+          cargo test --locked -p biome_js_analyze -- no_import_cycles
+          cargo test --locked -p biome_js_analyze > suite.log
+          grep 'test result:' suite.log
+      - name: Generate pending snapshots
+        if: matrix.task == 'cli'
+        run: |
+          mkdir -p crates/biome_js_analyze/tests/specs/suspicious/noImportCycles/backtrack
+          cp pending-fixtures/*.ts crates/biome_js_analyze/tests/specs/suspicious/noImportCycles/backtrack/
+          touch crates/biome_js_analyze/tests/spec_tests.rs
+          INSTA_UPDATE=new cargo test --locked -p biome_js_analyze --test spec_tests -- no_import_cycles > pending.log 2>&1 || tail -40 pending.log
+          python3 - <<'PY'
+          import pathlib,base64
+          files=list(pathlib.Path("crates/biome_js_analyze/tests/specs/suspicious/noImportCycles/backtrack").glob("*.snap.new"))
+          for p in files:
+              print("GENERATED",p.name,base64.b64encode(p.read_bytes()).decode())
+          assert len(files)==3
+          PY
+      - name: Check workspace
+        if: matrix.task == 'lint'
+        run: |
+          curl -fsSLO https://github.com/casey/just/releases/download/1.60.0/just-1.60.0-x86_64-unknown-linux-musl.tar.gz
+          echo 'c8f0c3c43a4ad4061857a491dce23427f2828f24cff2ebb6dd8d8024ba79a131  just-1.60.0-x86_64-unknown-linux-musl.tar.gz' | sha256sum -c
+          tar xzf just-1.60.0-x86_64-unknown-linux-musl.tar.gz just
+          ./just l
+
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '32'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_BUILD_JOBS: '4'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Compare binaries
+        run: |
+          git restore --source=HEAD^ -- crates/biome_js_analyze/src/lint/suspicious/no_import_cycles.rs
+          cargo build --locked --release -p biome_cli --bin biome
+          cp target/release/biome before
+          git restore --source=HEAD -- crates/biome_js_analyze/src/lint/suspicious/no_import_cycles.rs
+          cargo build --locked --release -p biome_cli --bin biome
+          cp target/release/biome after
+          python3 bench-imports.py
