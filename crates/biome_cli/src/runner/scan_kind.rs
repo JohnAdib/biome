@@ -66,14 +66,28 @@ pub(crate) fn derive_best_scan_kind(
     } else {
         ScanKind::NoScanner
     };
+    let linter_disabled = configuration
+        .linter
+        .as_ref()
+        .is_some_and(|linter| !linter.is_enabled())
+        && !configuration
+            .javascript
+            .as_ref()
+            .and_then(|js| js.linter.as_ref()?.enabled)
+            .is_some_and(|enabled| enabled.value())
+        && !configuration.overrides.as_ref().is_some_and(|overrides| {
+            overrides.0.iter().any(|pattern| {
+                pattern
+                    .javascript
+                    .as_ref()
+                    .and_then(|js| js.linter.as_ref()?.enabled)
+                    .or_else(|| pattern.linter.as_ref()?.enabled)
+                    .is_some_and(|enabled| enabled.value())
+            })
+        });
     let scan_kind = if requested_scan_kind == ScanKind::NoScanner
-        || (requested_scan_kind == ScanKind::Project && !configuration.is_linter_enabled())
-        || (requested_scan_kind == ScanKind::TypeAware
-            && configuration.overrides.is_none()
-            && configuration
-                .linter
-                .as_ref()
-                .is_some_and(|linter| !linter.is_enabled()))
+        || (matches!(requested_scan_kind, ScanKind::Project | ScanKind::TypeAware)
+            && linter_disabled)
     {
         // If we're here, it means we're executing `check`, `lint` or `ci`
         // and the linter is disabled or no projects rules have been enabled.
@@ -96,29 +110,56 @@ pub(crate) fn derive_best_scan_kind(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use biome_configuration::LinterConfiguration;
     use biome_fs::MemoryFileSystem;
 
     #[test]
-    fn disabled_linter_avoids_a_type_aware_scan() {
-        let configuration = Configuration {
-            linter: Some(LinterConfiguration {
-                enabled: Some(false.into()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-
-        assert_eq!(
-            derive_best_scan_kind(
-                ScanKind::TypeAware,
-                None,
-                Utf8Path::new("/"),
-                &MemoryFileSystem::default(),
-                &configuration,
-                None,
+    fn disabled_linter_avoids_project_scans_unless_reenabled() {
+        for (source, enabled) in [
+            (r#"{"linter":{"enabled":false}}"#, false),
+            (r#"{"linter":{"enabled":false},"overrides":[]}"#, false),
+            (
+                r#"{"linter":{"enabled":false},"overrides":[{"includes":["**/*.js"],"formatter":{"enabled":true}}]}"#,
+                false,
             ),
-            ScanKind::KnownFiles
-        );
+            (
+                r#"{"linter":{"enabled":false},"javascript":{"linter":{"enabled":true}}}"#,
+                true,
+            ),
+            (
+                r#"{"linter":{"enabled":false},"overrides":[{"includes":["**/*.js"],"linter":{"enabled":true}}]}"#,
+                true,
+            ),
+            (
+                r#"{"linter":{"enabled":false},"overrides":[{"includes":["**/*.js"],"javascript":{"linter":{"enabled":true}}}]}"#,
+                true,
+            ),
+        ] {
+            let configuration =
+                biome_deserialize::json::deserialize_from_json_str::<Configuration>(
+                    source,
+                    Default::default(),
+                    "",
+                )
+                .into_deserialized()
+                .unwrap();
+            for requested in [ScanKind::Project, ScanKind::TypeAware] {
+                assert_eq!(
+                    derive_best_scan_kind(
+                        requested.clone(),
+                        None,
+                        Utf8Path::new("/"),
+                        &MemoryFileSystem::default(),
+                        &configuration,
+                        None,
+                    ),
+                    if enabled {
+                        requested
+                    } else {
+                        ScanKind::KnownFiles
+                    },
+                    "{source}"
+                );
+            }
+        }
     }
 }
