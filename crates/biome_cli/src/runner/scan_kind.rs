@@ -77,6 +77,12 @@ pub(crate) fn derive_best_scan_kind(
             .is_some_and(|enabled| enabled.value())
         && !configuration.overrides.as_ref().is_some_and(|overrides| {
             overrides.0.iter().any(|pattern| {
+                if matches!(
+                    &pattern.includes,
+                    Some(biome_configuration::OverrideGlobs::Globs(globs)) if globs.is_empty()
+                ) {
+                    return false;
+                }
                 pattern
                     .javascript
                     .as_ref()
@@ -117,6 +123,10 @@ mod tests {
         for (source, enabled) in [
             (r#"{"linter":{"enabled":false}}"#, false),
             (r#"{"linter":{"enabled":false},"overrides":[]}"#, false),
+            (
+                r#"{"linter":{"enabled":false},"overrides":[{"includes":[],"linter":{"enabled":true}}]}"#,
+                false,
+            ),
             (
                 r#"{"linter":{"enabled":false},"overrides":[{"includes":["**/*.js"],"formatter":{"enabled":true}}]}"#,
                 false,
