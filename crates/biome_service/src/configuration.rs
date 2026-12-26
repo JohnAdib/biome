@@ -1773,6 +1773,14 @@ impl<'a> ProjectScanComputer<'a> {
     fn check_rule_name(&mut self, group_name: &'static str, metadata: &RuleMetadata) {
         let filter = RuleFilter::Rule(group_name, metadata.name);
 
+        if self
+            .skip
+            .iter()
+            .any(|s| s.match_rule_name(group_name, metadata.name))
+        {
+            return;
+        }
+
         if !self.only.is_empty() {
             for selector in self.only.iter() {
                 if selector.match_rule_name(group_name, metadata.name) {
@@ -1783,11 +1791,7 @@ impl<'a> ProjectScanComputer<'a> {
                     break;
                 }
             }
-        } else if !self
-            .skip
-            .iter()
-            .any(|s| s.match_rule_name(group_name, metadata.name))
-        {
+        } else {
             let domains = metadata.domains;
             // A manifest can enable the `tailwind` domain, and the scan is
             // what reads the manifests. A rule of the domain can therefore
@@ -2099,6 +2103,21 @@ mod tests {
                 )
                 .compute(),
             ScanKind::Project
+        );
+    }
+
+    #[test]
+    fn skip_takes_precedence_over_only_when_planning_a_scan() {
+        let configuration = Configuration::default();
+
+        assert_eq!(
+            ProjectScanComputer::new(&configuration)
+                .with_rule_selectors(
+                    &[RuleSelector::Group("suspicious").into()],
+                    &[RuleSelector::Rule("suspicious", "noImportCycles").into()]
+                )
+                .compute(),
+            ScanKind::NoScanner
         );
     }
 
