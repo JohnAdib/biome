@@ -1,0 +1,66 @@
+name: Check configured scan domains
+on:
+  push:
+    branches: [verify/scan-domains-7b4167c0]
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_BUILD_JOBS: '3'
+  INSTA_UPDATE: 'no'
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [cli, lint]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify regressions before fix
+        if: matrix.task == 'cli'
+        run: |
+          git apply -R scan-fix.patch
+          if cargo test --locked -p biome_cli -p biome_service --lib selectors_limit_scans_from_configured_domains > before.log 2>&1; then exit 1; fi
+          tail -45 before.log
+          grep -q '1 failed' before.log
+          git apply scan-fix.patch
+      - name: Verify fix and run CLI suite
+        if: matrix.task == 'cli'
+        run: |
+          cargo test --locked -p biome_cli -p biome_service --lib selectors_limit_scans_from_configured_domains
+          cargo test --locked -p biome_cli -p biome_service
+      - name: Check workspace
+        if: matrix.task == 'lint'
+        run: |
+          curl -fsSLO https://github.com/casey/just/releases/download/1.60.0/just-1.60.0-x86_64-unknown-linux-musl.tar.gz
+          echo 'c8f0c3c43a4ad4061857a491dce23427f2828f24cff2ebb6dd8d8024ba79a131  just-1.60.0-x86_64-unknown-linux-musl.tar.gz' | sha256sum -c
+          tar xzf just-1.60.0-x86_64-unknown-linux-musl.tar.gz just
+          ./just l
+
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '32'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_BUILD_JOBS: '4'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Compare binaries
+        run: |
+          git restore --source=HEAD^ -- crates/biome_service/src/configuration.rs
+          cargo build --locked --release -p biome_cli --bin biome
+          cp target/release/biome before
+          git restore --source=HEAD -- crates/biome_service/src/configuration.rs
+          cargo build --locked --release -p biome_cli --bin biome
+          cp target/release/biome after
+          python3 bench-domains.py
