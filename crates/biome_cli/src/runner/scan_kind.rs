@@ -68,6 +68,12 @@ pub(crate) fn derive_best_scan_kind(
     };
     let scan_kind = if requested_scan_kind == ScanKind::NoScanner
         || (requested_scan_kind == ScanKind::Project && !configuration.is_linter_enabled())
+        || (requested_scan_kind == ScanKind::TypeAware
+            && configuration.overrides.is_none()
+            && configuration
+                .linter
+                .as_ref()
+                .is_some_and(|linter| !linter.is_enabled()))
     {
         // If we're here, it means we're executing `check`, `lint` or `ci`
         // and the linter is disabled or no projects rules have been enabled.
@@ -85,4 +91,34 @@ pub(crate) fn derive_best_scan_kind(
         &scan_kind,
     )
     .unwrap_or(scan_kind)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use biome_configuration::LinterConfiguration;
+    use biome_fs::MemoryFileSystem;
+
+    #[test]
+    fn disabled_linter_avoids_a_type_aware_scan() {
+        let configuration = Configuration {
+            linter: Some(LinterConfiguration {
+                enabled: Some(false.into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            derive_best_scan_kind(
+                ScanKind::TypeAware,
+                None,
+                Utf8Path::new("/"),
+                &MemoryFileSystem::default(),
+                &configuration,
+                None,
+            ),
+            ScanKind::KnownFiles
+        );
+    }
 }
