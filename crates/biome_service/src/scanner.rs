@@ -1089,8 +1089,9 @@ impl Scanner {
                             scope.handle(traversal_ctx, path.clone());
                         }
                     }));
+                let files_duration = start.elapsed();
                 #[cfg_attr(target_family = "wasm", expect(unused_mut))]
-                let mut duration = start.elapsed();
+                let mut dependencies_duration = Duration::ZERO;
 
                 // WASM has no watcher, and scans don't index dependencies
                 // there.
@@ -1099,9 +1100,9 @@ impl Scanner {
                     let mut all_dependencies = mem::take(&mut ctx.dependencies).into_inner();
                     all_dependencies.extend(dependencies);
                     if !all_dependencies.is_empty() {
-                        let (dependencies_duration, folders_to_watch) =
+                        let (elapsed, folders_to_watch) =
                             scan_dependencies(folder, all_dependencies.into_iter().collect(), ctx);
-                        duration += dependencies_duration;
+                        dependencies_duration = elapsed;
                         // A large project has thousands of dependency folders,
                         // so only keep track of them when they're watched.
                         if scan_options.watch {
@@ -1112,7 +1113,13 @@ impl Scanner {
                 #[cfg(target_family = "wasm")]
                 let _ = (folder, dependencies);
 
-                duration
+                tracing::info!(
+                    setup_ms = setup_duration.as_millis() as u64,
+                    files_ms = files_duration.as_millis() as u64,
+                    dependencies_ms = dependencies_duration.as_millis() as u64,
+                    "Project scan timings"
+                );
+                files_duration + dependencies_duration
             },
         );
         diagnostics.extend(files_diagnostics);
