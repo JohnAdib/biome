@@ -1,0 +1,38 @@
+name: Verify module-only scanning
+on:
+  push:
+    branches: [verify/visitor-kinds-21aa8d]
+permissions:
+  contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_BUILD_JOBS: '3'
+  INSTA_UPDATE: 'no'
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [cli, lint]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test module-only scans and module graph
+        if: matrix.task == 'cli'
+        run: |
+          cargo test --locked -p biome_module_graph --test spec_tests module_only_scans_keep_imports
+          cargo test --locked -p biome_module_graph
+          cargo test --locked -p biome_js_analyze --test spec_tests no_import_cycles
+      - name: Check workspace
+        if: matrix.task == 'lint'
+        run: |
+          curl -fsSLO https://github.com/casey/just/releases/download/1.60.0/just-1.60.0-x86_64-unknown-linux-musl.tar.gz
+          echo 'c8f0c3c43a4ad4061857a491dce23427f2828f24cff2ebb6dd8d8024ba79a131  just-1.60.0-x86_64-unknown-linux-musl.tar.gz' | sha256sum -c
+          tar xzf just-1.60.0-x86_64-unknown-linux-musl.tar.gz just
+          cargo fmt --all
+          git diff -- crates/biome_module_graph/src/js_module_info/visitor.rs crates/biome_module_graph/tests/spec_tests/imports.test.rs
+          ./just l
