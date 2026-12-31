@@ -53,6 +53,7 @@ mod reporter_sarif;
 mod reporter_summary;
 mod reporter_terminal;
 mod rules_via_dependencies;
+mod scan_timings;
 mod stdin_full_support;
 mod suppressions;
 mod svelte_stability;
