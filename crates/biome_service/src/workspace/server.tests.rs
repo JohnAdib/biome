@@ -3018,6 +3018,82 @@ fn owned_rescan_updates_existing_inputs() {
     }
 }
 
+/// Each scan reports the imports of the files that are on the disk at that
+/// moment, after files were deleted and added without a watcher.
+#[cfg(feature = "module_graph")]
+#[test]
+fn owned_rescan_follows_deleted_and_added_files() {
+    const A: &str = "/project/a.js";
+    const B: &str = "/project/b.js";
+
+    let fs = Arc::new(MemoryFileSystem::default());
+    fs.insert(
+        Utf8PathBuf::from(A),
+        b"import { b } from './b.js';\nexport const a = () => b;",
+    );
+    fs.insert(
+        Utf8PathBuf::from(B),
+        b"import { a } from './a.js';\nexport const b = () => a;",
+    );
+    let (workspace, project_key) = lsp_workspace_with_project(&fs);
+    let rules = [
+        "lint/suspicious/noImportCycles",
+        "lint/correctness/noUnresolvedImports",
+    ];
+    let scan_and_lint = || {
+        scan_without_watching(&workspace, project_key);
+        workspace
+            .open_file(OpenFileParams {
+                project_key,
+                path: BiomePath::new(A),
+                content: FileContent::FromServer,
+                document_file_source: None,
+                persist_node_cache: false,
+                inline_config: None,
+                editor_features: None,
+            })
+            .unwrap();
+        let only: Vec<_> = rules
+            .iter()
+            .map(|rule| AnalyzerSelector::from_str(rule).unwrap())
+            .collect();
+        let result = workspace
+            .pull_diagnostics(PullDiagnosticsParams {
+                project_key,
+                path: BiomePath::new(A),
+                categories: RuleCategoriesBuilder::default().with_lint().build(),
+                only: only.clone(),
+                skip: vec![],
+                enabled_rules: only,
+                include_code_fix: false,
+                inline_config: None,
+                max_diagnostics: None,
+                diagnostic_level: Severity::Hint,
+                enforce_assist: false,
+            })
+            .unwrap();
+        workspace
+            .close_file(CloseFileParams {
+                project_key,
+                path: BiomePath::new(A),
+            })
+            .unwrap();
+        result
+            .diagnostics
+            .iter()
+            .filter_map(|diagnostic| Some(diagnostic.category()?.name().to_string()))
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(scan_and_lint(), ["lint/suspicious/noImportCycles"]);
+
+    fs.remove(Utf8Path::new(B));
+    assert_eq!(scan_and_lint(), ["lint/correctness/noUnresolvedImports"]);
+
+    fs.insert(Utf8PathBuf::from(B), b"export const b = 1;");
+    assert!(scan_and_lint().is_empty());
+}
+
 /// A rescan updates the nested settings of a project on its existing project
 /// input, instead of allocating a new input.
 #[test]
