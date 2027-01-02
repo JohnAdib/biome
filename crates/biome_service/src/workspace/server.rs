@@ -108,11 +108,14 @@ use biome_plugin_loader::Plugins;
 use biome_plugin_loader::{BiomePlugin, PluginCache, PluginDiagnostic};
 use biome_project_layout::ProjectLayout;
 use biome_resolver::FsWithResolverProxy;
+#[cfg(feature = "module_graph")]
+use biome_resolver::{ResolverDb, ResolverPathChange};
 use biome_rowan::NodeCache;
 use camino::{Utf8Path, Utf8PathBuf};
 use crossbeam::channel::Sender;
 use papaya::{Compute, HashMap, HashSet, Operation};
 use parking_lot::Mutex;
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -3434,6 +3437,81 @@ enum ScanSetupOutcome {
 }
 
 impl WorkspaceServerWithDb<'_> {
+    /// Brings the index up to date with the files that were added or deleted
+    /// since the previous scan of the project.
+    ///
+    /// The watcher does this for a watched project, and the scan itself only
+    /// indexes the files that exist.
+    fn sync_unwatched_project(&self, params: &ScanProjectParams) -> Result<(), WorkspaceError> {
+        let project_key = params.project_key;
+        let Some(project_path) = self.project_get_path(project_key) else {
+            return Ok(());
+        };
+        let is_up_to_date =
+            !params.force && self.scanner.is_project_watched(project_key, &project_path);
+        if params.scan_kind.is_none() || is_up_to_date {
+            return Ok(());
+        }
+
+        self.unload_deleted_files(project_key, &project_path)?;
+        #[cfg(feature = "module_graph")]
+        retry_on_pending_write(|| self.sync_known_resolver_paths(&project_path));
+        Ok(())
+    }
+
+    /// Unloads the indexed files of the project that no longer exist, except
+    /// those that a client has open.
+    fn unload_deleted_files(
+        &self,
+        project_key: ProjectKey,
+        project_path: &Utf8Path,
+    ) -> Result<(), WorkspaceError> {
+        let indexed_paths: Vec<_> = self
+            .documents
+            .pin()
+            .iter()
+            .filter(|(path, document)| path.starts_with(project_path) && !document.has_editors())
+            .map(|(path, _)| path.clone())
+            .collect();
+        let deleted_paths: Vec<_> = indexed_paths
+            .into_par_iter()
+            .filter(|path| !self.fs.path_exists(path))
+            .collect();
+
+        for path in deleted_paths {
+            self.documents.pin().remove(&path);
+            self.db_state.remove_file_view(&path, ViewId::Disk);
+            self.unload_file(&path, project_key)?;
+        }
+        Ok(())
+    }
+
+    /// Refreshes the paths inside `project_path` that the resolver looked up,
+    /// if they were added or deleted since then.
+    ///
+    /// Changed content isn't reported, because the scan indexes it.
+    #[cfg(feature = "module_graph")]
+    fn sync_known_resolver_paths(&self, project_path: &Utf8Path) {
+        let known_paths: Vec<_> = {
+            let db = self.get_db();
+            let paths = db.resolver_paths();
+            paths
+                .paths_within(project_path)
+                .into_iter()
+                .filter_map(|path| {
+                    let info = paths.get(&path)?.info(&*db).clone();
+                    Some((path, info))
+                })
+                .collect()
+        };
+        let changes = known_paths
+            .into_par_iter()
+            .filter(|(path, info)| self.fs.path_info(path) != *info)
+            .map(|(path, _)| (path, ResolverPathChange::Kind.into()))
+            .collect();
+        self.db_state.sync_resolver_paths(changes);
+    }
+
     /// Returns this workspace for the same client, reading from `db_state`,
     /// such as the view of a scan.
     fn with_db_state<'a>(&'a self, db_state: &'a DbState) -> WorkspaceServerWithDb<'a> {
@@ -4227,6 +4305,7 @@ impl WorkspaceServerWithDb<'_> {
 
         let project_key = params.project_key;
         let watch = params.watch;
+        self.sync_unwatched_project(&params)?;
         let session = self.db_state.scan_session();
         let preparation = self
             .with_db_state(session.view())

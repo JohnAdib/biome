@@ -1081,7 +1081,6 @@ impl DbState {
 
     /// Removes `view` of `path`, and removes the file when it has no view
     /// left.
-    #[cfg(feature = "module_graph")]
     pub(crate) fn remove_file_view(&self, path: &Utf8Path, view: ViewId) {
         match &self.storage {
             DbStorage::Shared(shared_db) => {

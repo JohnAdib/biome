@@ -772,7 +772,11 @@ impl Scanner {
     /// A folder can also be watched for the ignore files of another project, or for a dependency
     /// that it holds, so a watched folder alone doesn't mean that the watcher keeps the index of
     /// the project up to date.
-    fn is_project_watched(&self, project_key: ProjectKey, project_path: &Utf8Path) -> bool {
+    pub(crate) fn is_project_watched(
+        &self,
+        project_key: ProjectKey,
+        project_path: &Utf8Path,
+    ) -> bool {
         self.projects
             .pin()
             .get(&project_key)
